@@ -1,0 +1,122 @@
+name: Publish nightly web app
+
+on:
+  # OpenTubeX sends this with the tag after it publishes a nightly. Its PUSH_TOKEN
+  # secret needs write access to this repository for that.
+  repository_dispatch:
+    types: [opentubex-nightly]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: publish
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - name: Find nightly
+        id: nightly
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.client_payload.tag }}
+        run: |
+          tag="${TAG:-$(gh release list --repo OpenTubeX/OpenTubeX --json tagName --jq '[.[].tagName | select(contains("-nightly-"))][0]')}"
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-nightly-[0-9]+$ ]]
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout site
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Checkout OpenTubeX
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: OpenTubeX/OpenTubeX
+          ref: refs/tags/${{ steps.nightly.outputs.tag }}
+          path: opentubex
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24.x
+          package-manager-cache: false
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          package_json_file: opentubex/package.json
+          cache: false
+
+      # Nightly tags keep the version of the release before them in package.json. The app
+      # needs the nightly version to look for newer nightlies and to show its commit.
+      - name: Set version
+        working-directory: opentubex
+        env:
+          TAG: ${{ steps.nightly.outputs.tag }}
+        run: |
+          package_json="$(jq --arg version "${TAG#v}" '.version = $version' package.json)"
+          printf '%s\n' "$package_json" > package.json
+
+      # The web build needs no native dependencies or Electron download.
+      - name: Install dependencies
+        working-directory: opentubex
+        run: pnpm install --frozen-lockfile --ignore-scripts
+
+      # The app picks its first Invidious instance from this list. Keep the nightly's
+      # own list unless the new one has an instance that browsers can use.
+      - name: Refresh Invidious instances
+        working-directory: opentubex
+        run: |
+          list=static/invidious-instances.json
+          if ! node _scripts/generate/instances.js || ! jq --exit-status 'any(.[]; .cors)' "$list"; then
+            echo "::warning::Keeping the nightly's Invidious instance list"
+            git checkout -- "$list"
+          fi
+
+      - name: Build web app
+        working-directory: opentubex
+        run: pnpm run pack:web
+
+      - name: Add web app to site
+        run: mv opentubex/dist/web site/app
+
+      - name: Upload site
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: site
+          path: site
+          if-no-files-found: error
+
+  deploy:
+    needs: build
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Download site
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: site
+          path: site
+
+      - name: Deploy to gh-pages
+        uses: peaceiris/actions-gh-pages@84c30a85c19949d7eee79c4ff27748b70285e453 # v4.1.0
+        with:
+          github_token: ${{ github.token }}
+          publish_dir: site
+          publish_branch: gh-pages
+          cname: nightly.opentubex.org
+          # Old builds would grow the repository by about 40 MB a day.
+          force_orphan: true
