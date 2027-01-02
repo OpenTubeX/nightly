@@ -1,0 +1,1 @@
+"use strict";(self.rspackChunkopentubex=self.rspackChunkopentubex||[]).push([[5805],{39180(e,t,n){var s=n(89060);class p extends s.E{async get(){throw this.unimplemented("Not implemented on web.")}async set(){throw this.unimplemented("Not implemented on web.")}async clear(){throw this.unimplemented("Not implemented on web.")}}n.d(t,{},{AppShortcutsWeb:p})}}]);
